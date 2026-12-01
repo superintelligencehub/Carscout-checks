@@ -94,6 +94,14 @@ jobs:
             echo "::error::the /w/ server address does not answer"; exit 1
           fi
           echo "/w/ answers: $(echo "$W" | head -c 120)"
+          # one real ad and its market through the copy's own address, the way the page asks for them
+          AD=$(curl -s -m 60 "https://carscoutlv.pages.dev/w/api/search?url=https%3A%2F%2Fwww.ss.com%2Fru%2Ftransport%2Fcars%2Fvolkswagen%2F" | jq -r '[.items[]? | .url | select(test("/msg/"))][0] // empty')
+          L=$(curl -s -m 60 "https://carscoutlv.pages.dev/w/api/listing?url=$(jq -rn --arg u "$AD" '$u|@uri')")
+          echo "ad through the copy: $AD -> $(echo "$L" | jq -c '.listing | {make, model, year, asking_price, mileage_km}')"
+          C=$(curl -s -m 90 "https://carscoutlv.pages.dev/w/api/comps?source=ss&make=Volkswagen&model=Golf&year=2017")
+          echo "market through the copy: $(echo "$C" | jq -c '{ok, ads: (.items // [] | length)}')"
+          echo "$L" | jq -e '.listing.asking_price > 0' >/dev/null && echo "$C" | jq -e '(.items // []) | length > 5' >/dev/null \
+            || { echo "::error::the copy opens, but reading an ad or its market through /w/ failed"; exit 1; }
           echo "backup is live at https://carscoutlv.pages.dev/ (commit ${LIVE:0:7})"
       - name: Keep the hourly schedule on
         if: always()
