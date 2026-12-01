@@ -1,0 +1,63 @@
+name: Daily self-check
+# Daily check of the live CarScout app (https://digitalcreatorhub.github.io/carscout/ and its Cloudflare worker).
+# The app's code stays in digitalcreatorhub/carscout; this repository only runs its checks, because GitHub Actions
+# stopped running there. Each run takes the newest tools/ from that public repository, so nothing has to be copied
+# here when the checks change.
+# On errors it opens (or comments on) an issue in this repository, so GitHub e-mails the owner; a clean run closes it.
+on:
+  schedule:
+    - cron: '17 4 * * *'   # 06:17 Riga winter time, 07:17 summer time
+  workflow_dispatch:
+permissions:
+  contents: read
+  issues: write
+  actions: write   # only for the last step: keeps the schedule switched on
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Take the newest CarScout code and checks
+        uses: actions/checkout@v4
+        with:
+          repository: digitalcreatorhub/carscout
+          path: app
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Read real ads through the worker
+        continue-on-error: true
+        working-directory: app
+        run: node tools/selfcheck.mjs
+      - name: Install a browser for the logic check
+        continue-on-error: true
+        working-directory: app
+        run: npm i --no-save playwright@1.47.2 && npx playwright install --with-deps chromium
+      - name: Logic check (test scenarios in the live app)
+        continue-on-error: true
+        working-directory: app
+        run: node tools/logiccheck.mjs
+      - name: Open, update or close the alert issue
+        if: always()
+        working-directory: app
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          T="Ежедневная проверка CarScout нашла ошибки"
+          [ -f selfcheck-report.md ] || { echo "## The data check did not finish" > selfcheck-report.md; echo 1 > selfcheck-failed.txt; }
+          grep -q "Logic check" selfcheck-report.md || { printf '\n## The logic check did not run (see the Actions log)\n' >> selfcheck-report.md; echo 1 > selfcheck-failed.txt; }
+          printf '\n\n[Журнал запуска](%s/%s/actions/runs/%s)\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" >> selfcheck-report.md
+          N=$(gh issue list --state open --search "$T in:title" --json number --jq '.[0].number')
+          if [ "$(cat selfcheck-failed.txt)" = "1" ]; then
+            if [ -n "$N" ]; then gh issue comment "$N" --body-file selfcheck-report.md; else gh issue create --title "$T" --body-file selfcheck-report.md; fi
+          elif [ -n "$N" ]; then
+            gh issue close "$N" --comment "Проверка $(date -u +%F): ошибок нет."
+          fi
+      - name: Keep the daily schedule on
+        # GitHub switches off schedules in a repository without new commits for 60 days; this repository rarely changes.
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/selfcheck.yml/enable"

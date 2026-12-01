@@ -1,0 +1,29 @@
+name: Market walk
+# Daily walk over popular models through the CarScout worker, so CarScout memory (price history, price index)
+# fills up even for models nobody checked today. Takes tools/crawl.mjs from digitalcreatorhub/carscout.
+on:
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: write   # only for the last step: keeps the schedule switched on
+jobs:
+  walk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: digitalcreatorhub/carscout
+          path: app
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+      - working-directory: app
+        run: node tools/crawl.mjs
+      - name: Keep the daily schedule on
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/market.yml/enable"
