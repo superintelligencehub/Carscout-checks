@@ -84,7 +84,16 @@ jobs:
             [ "$LIVE" = "${{ steps.news.outputs.sha }}" ] && break; sleep 10
           done
           [ "$LIVE" = "${{ steps.news.outputs.sha }}" ] || { echo "::error::carscoutlv.pages.dev still shows ${LIVE:-nothing}"; exit 1; }
-          curl -s -m 30 https://carscoutlv.pages.dev/w/ | tee /dev/stderr | grep -q '"ok":true' || { echo "::error::the /w/ server address does not answer"; exit 1; }
+          # the new function can take a little while to reach every Cloudflare location
+          for i in $(seq 1 12); do
+            W=$(curl -s -m 30 "https://carscoutlv.pages.dev/w/?r=$(date +%s)"); echo "$W" | grep -q '"ok":true' && break; sleep 10
+          done
+          if ! echo "$W" | grep -q '"ok":true'; then
+            echo "/w/ answered:"; curl -s -m 30 -D - -o /dev/null "https://carscoutlv.pages.dev/w/?r=$(date +%s)"; echo "$W" | head -c 300; echo
+            echo "/w/api/push/key answered:"; curl -s -m 30 "https://carscoutlv.pages.dev/w/api/push/key" | head -c 300; echo
+            echo "::error::the /w/ server address does not answer"; exit 1
+          fi
+          echo "/w/ answers: $(echo "$W" | head -c 120)"
           echo "backup is live at https://carscoutlv.pages.dev/ (commit ${LIVE:0:7})"
       - name: Keep the hourly schedule on
         if: always()
