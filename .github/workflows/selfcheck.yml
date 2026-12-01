@@ -37,6 +37,27 @@ jobs:
         continue-on-error: true
         working-directory: app
         run: node tools/logiccheck.mjs
+      - name: Backup address (carscoutlv.pages.dev) works on its own
+        # The same app is also published on Cloudflare Pages, in case GitHub blocks digitalcreatorhub again.
+        # It counts as working only if the page opens, is the same version as the main site, and the worker
+        # lets a browser on that address read its answers (CORS), otherwise prices would not load there.
+        continue-on-error: true
+        working-directory: app
+        run: |
+          B=https://carscoutlv.pages.dev/ M=https://digitalcreatorhub.github.io/carscout/ W=https://carscout.pmax70095.workers.dev
+          ver() { grep -o "APP_VER = '[^']*'" | head -1 | cut -d"'" -f2; }
+          P=""; F=""
+          code=$(curl -s -m 30 -o backup.html -w '%{http_code}' "$B?r=$(date +%s)") || code="no answer"
+          if [ "$code" = "200" ]; then
+            bv=$(ver < backup.html); mv=$(curl -s -m 30 "$M?r=$(date +%s)" | ver)
+            if [ -n "$bv" ] && [ "$bv" = "$mv" ]; then P="$P\n- backup page opens, same version as the main site ($bv)"
+            else F="$F\n- **backup page version**: backup ${bv:-none}, main site ${mv:-none}"; fi
+          else F="$F\n- **backup page**: $B answered $code"; fi
+          ao=$(curl -s -m 30 -D - -o /dev/null -H "Origin: https://carscoutlv.pages.dev" "$W/" | tr -d '\r' | grep -i '^access-control-allow-origin:' | cut -d' ' -f2)
+          if [ "$ao" = "*" ] || [ "$ao" = "https://carscoutlv.pages.dev" ]; then P="$P\n- the worker answers the backup address (allow-origin: $ao)"
+          else F="$F\n- **backup address cannot use the worker**: the worker allows only ${ao:-no origin}, so prices do not load on $B"; fi
+          { printf '\n## Backup address\n'; [ -n "$F" ] && printf "\n### Problems\n$F\n"; [ -n "$P" ] && printf "\n### Passed\n$P\n"; } | tee -a selfcheck-report.md
+          [ -z "$F" ] || echo 1 > selfcheck-failed.txt
       - name: Open, update or close the alert issue
         if: always()
         working-directory: app
@@ -45,7 +66,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           T="Ежедневная проверка CarScout нашла ошибки"
-          [ -f selfcheck-report.md ] || { echo "## The data check did not finish" > selfcheck-report.md; echo 1 > selfcheck-failed.txt; }
+          grep -qs "CarScout self-check" selfcheck-report.md || { printf '## The data check did not finish\n' >> selfcheck-report.md; echo 1 > selfcheck-failed.txt; }
           grep -q "Logic check" selfcheck-report.md || { printf '\n## The logic check did not run (see the Actions log)\n' >> selfcheck-report.md; echo 1 > selfcheck-failed.txt; }
           printf '\n\n[Журнал запуска](%s/%s/actions/runs/%s)\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" >> selfcheck-report.md
           N=$(gh issue list --state open --search "$T in:title" --json number --jq '.[0].number')
