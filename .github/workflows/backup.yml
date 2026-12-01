@@ -61,7 +61,15 @@ jobs:
         run: |
           [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ] || { echo "::error::Add the CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets (Settings > Secrets and variables > Actions)"; exit 1; }
           PB=$(curl -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/pages/projects/carscoutlv" | jq -r '.result.production_branch // empty')
-          [ -n "$PB" ] || { echo "::error::The Cloudflare Pages project carscoutlv was not found with this token and account id"; exit 1; }
+          if [ -z "$PB" ]; then
+            # say why, without printing the token or the account id
+            API=https://api.cloudflare.com/client/v4; AH="Authorization: Bearer $CLOUDFLARE_API_TOKEN"
+            echo "token check: $(curl -s -H "$AH" $API/user/tokens/verify | jq -c '{success, status: .result.status, errors: [.errors[]?.message]}')"
+            echo "accounts this token can see: $(curl -s -H "$AH" "$API/accounts?per_page=50" | jq -c '[.result[]? | .name]')"
+            echo "account id given: ${#CLOUDFLARE_ACCOUNT_ID} characters; it is one of them: $(curl -s -H "$AH" "$API/accounts?per_page=50" | jq --arg a "$CLOUDFLARE_ACCOUNT_ID" '[.result[]? | .id] | index($a) != null')"
+            echo "Pages projects in that account: $(curl -s -H "$AH" "$API/accounts/$CLOUDFLARE_ACCOUNT_ID/pages/projects" | jq -c '{names: [.result[]? | .name], errors: [.errors[]? | (.code|tostring) + " " + .message]}')"
+            echo "::error::The Cloudflare Pages project carscoutlv was not found with this token and account id (see the lines above)"; exit 1
+          fi
           echo "production branch of carscoutlv: $PB"
           npx --yes wrangler@4 pages deploy site --project-name carscoutlv --branch "$PB" \
             --commit-hash "${{ steps.news.outputs.sha }}" --commit-message "CarScout ${{ steps.news.outputs.sha }}" --commit-dirty=true
