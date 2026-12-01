@@ -1,0 +1,83 @@
+name: Backup copy (carscoutlv.pages.dev)
+# Keeps https://carscoutlv.pages.dev/ a full working copy of CarScout, in case GitHub blocks digitalcreatorhub again.
+# Every hour it compares the newest commit of digitalcreatorhub/carscout with the one the backup was built from
+# (<meta name="carscout-src"> on the live backup page); when they differ it builds the copy (backup/build.mjs) and
+# publishes it to the Cloudflare Pages project "carscoutlv" together with backup/functions (the /w/ server address).
+# Needs two repository secrets: CLOUDFLARE_API_TOKEN (permission: Cloudflare Pages, Edit) and CLOUDFLARE_ACCOUNT_ID,
+# both from the Cloudflare account that holds the carscoutlv project.
+on:
+  schedule:
+    - cron: '41 * * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Publish even if nothing changed'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: write   # only for the last step: keeps the schedule switched on
+concurrency:
+  group: backup-deploy
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Is there anything new?
+        id: news
+        env:
+          HAS_KEYS: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+        run: |
+          if [ "$HAS_KEYS" != "true" ]; then echo "::warning::The CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets are not set yet: nothing is published"; echo "go=no" >> "$GITHUB_OUTPUT"; exit 0; fi
+          SHA=$(git ls-remote https://github.com/digitalcreatorhub/carscout refs/heads/main | cut -f1)
+          LIVE=$(curl -s -m 30 "https://carscoutlv.pages.dev/?r=$(date +%s)" | grep -o '<meta name="carscout-src" content="[0-9a-f]*"' | cut -d'"' -f4)
+          echo "newest app commit: ${SHA:-unreadable}, backup built from: ${LIVE:-unknown}"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          if [ -z "$SHA" ]; then echo "::warning::digitalcreatorhub/carscout cannot be read; the backup stays as it is"; echo "go=no" >> "$GITHUB_OUTPUT"
+          elif [ "$SHA" != "$LIVE" ] || [ "${{ inputs.force }}" = "true" ]; then echo "go=yes" >> "$GITHUB_OUTPUT"
+          else echo "go=no" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/checkout@v4
+        if: steps.news.outputs.go == 'yes'
+      - uses: actions/checkout@v4
+        if: steps.news.outputs.go == 'yes'
+        with:
+          repository: digitalcreatorhub/carscout
+          ref: ${{ steps.news.outputs.sha }}
+          path: app
+      - uses: actions/setup-node@v4
+        if: steps.news.outputs.go == 'yes'
+        with: { node-version: '22' }
+      - name: Build the copy
+        if: steps.news.outputs.go == 'yes'
+        run: node backup/build.mjs app backup/site "${{ steps.news.outputs.sha }}"
+      - name: Publish to Cloudflare Pages (carscoutlv)
+        if: steps.news.outputs.go == 'yes'
+        working-directory: backup
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ] || { echo "::error::Add the CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets (Settings > Secrets and variables > Actions)"; exit 1; }
+          PB=$(curl -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/pages/projects/carscoutlv" | jq -r '.result.production_branch // empty')
+          [ -n "$PB" ] || { echo "::error::The Cloudflare Pages project carscoutlv was not found with this token and account id"; exit 1; }
+          echo "production branch of carscoutlv: $PB"
+          npx --yes wrangler@4 pages deploy site --project-name carscoutlv --branch "$PB" \
+            --commit-hash "${{ steps.news.outputs.sha }}" --commit-message "CarScout ${{ steps.news.outputs.sha }}" --commit-dirty=true
+      - name: The published copy answers
+        if: steps.news.outputs.go == 'yes'
+        run: |
+          for i in 1 2 3 4 5 6; do
+            LIVE=$(curl -s -m 30 "https://carscoutlv.pages.dev/?r=$(date +%s)" | grep -o '<meta name="carscout-src" content="[0-9a-f]*"' | cut -d'"' -f4)
+            [ "$LIVE" = "${{ steps.news.outputs.sha }}" ] && break; sleep 10
+          done
+          [ "$LIVE" = "${{ steps.news.outputs.sha }}" ] || { echo "::error::carscoutlv.pages.dev still shows ${LIVE:-nothing}"; exit 1; }
+          curl -s -m 30 https://carscoutlv.pages.dev/w/ | tee /dev/stderr | grep -q '"ok":true' || { echo "::error::the /w/ server address does not answer"; exit 1; }
+          echo "backup is live at https://carscoutlv.pages.dev/ (commit ${LIVE:0:7})"
+      - name: Keep the hourly schedule on
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/backup.yml/enable"

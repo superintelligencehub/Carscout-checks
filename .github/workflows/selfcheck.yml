@@ -38,13 +38,15 @@ jobs:
         working-directory: app
         run: node tools/logiccheck.mjs
       - name: Backup address (carscoutlv.pages.dev) works on its own
-        # The same app is also published on Cloudflare Pages, in case GitHub blocks digitalcreatorhub again.
-        # It counts as working only if the page opens, is the same version as the main site, and the worker
-        # lets a browser on that address read its answers (CORS), otherwise prices would not load there.
+        # The same app is also published on Cloudflare Pages by backup.yml, in case GitHub blocks digitalcreatorhub again.
+        # It counts as working if the page opens, is built from the newest app commit (allowing 2 hours for the hourly
+        # job), is the same version as the main site, and its own server address /w/ reaches the worker.
         continue-on-error: true
         working-directory: app
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          B=https://carscoutlv.pages.dev/ M=https://digitalcreatorhub.github.io/carscout/ W=https://carscout.pmax70095.workers.dev
+          B=https://carscoutlv.pages.dev/ M=https://digitalcreatorhub.github.io/carscout/
           ver() { grep -o "APP_VER = '[^']*'" | head -1 | cut -d"'" -f2; }
           P=""; F=""
           code=$(curl -s -m 30 -o backup.html -w '%{http_code}' "$B?r=$(date +%s)") || code="no answer"
@@ -52,10 +54,15 @@ jobs:
             bv=$(ver < backup.html); mv=$(curl -s -m 30 "$M?r=$(date +%s)" | ver)
             if [ -n "$bv" ] && [ "$bv" = "$mv" ]; then P="$P\n- backup page opens, same version as the main site ($bv)"
             else F="$F\n- **backup page version**: backup ${bv:-none}, main site ${mv:-none}"; fi
+            src=$(grep -o '<meta name="carscout-src" content="[0-9a-f]*"' backup.html | cut -d'"' -f4)
+            new=$(git rev-parse HEAD); age=$(( $(date +%s) - $(git log -1 --format=%ct) ))
+            if [ "$src" = "$new" ]; then P="$P\n- backup is built from the newest app commit (${new:0:7})"
+            elif [ "$age" -lt 7200 ]; then P="$P\n- the newest app commit is under 2 hours old; the hourly backup job has not copied it yet"
+            else F="$F\n- **backup is not updated**: built from ${src:-unknown}, newest app commit ${new:0:7} (see the Backup copy workflow)"; fi
           else F="$F\n- **backup page**: $B answered $code"; fi
-          ao=$(curl -s -m 30 -D - -o /dev/null -H "Origin: https://carscoutlv.pages.dev" "$W/" | tr -d '\r' | grep -i '^access-control-allow-origin:' | cut -d' ' -f2)
-          if [ "$ao" = "*" ] || [ "$ao" = "https://carscoutlv.pages.dev" ]; then P="$P\n- the worker answers the backup address (allow-origin: $ao)"
-          else F="$F\n- **backup address cannot use the worker**: the worker allows only ${ao:-no origin}, so prices do not load on $B"; fi
+          w=$(curl -s -m 30 "${B}w/")
+          if echo "$w" | grep -q '"ok":true'; then P="$P\n- the backup's own server address ${B}w/ reaches the worker"
+          else F="$F\n- **backup server address**: ${B}w/ answered: $(echo "$w" | head -c 120)"; fi
           { printf '\n## Backup address\n'; [ -n "$F" ] && printf "\n### Problems\n$F\n"; [ -n "$P" ] && printf "\n### Passed\n$P\n"; } | tee -a selfcheck-report.md
           [ -z "$F" ] || echo 1 > selfcheck-failed.txt
       - name: Open, update or close the alert issue
